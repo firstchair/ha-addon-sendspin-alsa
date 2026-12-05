@@ -25,10 +25,10 @@ Music Assistant ships a Sendspin server but no out-of-the-box client for ALSA / 
 | Option | Description |
 |---|---|
 | `name` | Friendly name shown in Music Assistant |
-| `client_id` | Stable unique ID (change only if running multiple instances) |
+| `client_id` | Ignored since 0.2.0. Sendspin 9 derives the client ID from a generated identity, stored in the add-on's `/data`. |
 | `audio_device` | ALSA / PulseAudio device name. Leave empty for default. |
 | `audio_format` | Preferred format. Sendspin in MA is 16-bit-only for now, so `flac:48000:16:2` is the sweet spot. |
-| `static_delay_ms` | Manual sync correction in milliseconds |
+| `static_delay_ms` | Starting delay in milliseconds (positive = this player plays later). Music Assistant can also set the delay (Sendspin Sync); that value is kept across restarts. Change this option only to override it. |
 | `server_url` | Optional explicit MA URL (e.g. `ws://192.168.1.100:8927/sendspin`). Leave empty for mDNS auto-discovery. |
 | `log_level` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` |
 

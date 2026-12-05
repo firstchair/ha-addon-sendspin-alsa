@@ -1,6 +1,10 @@
 ARG BUILD_FROM
 FROM ${BUILD_FROM}
 
+# Vaste versie: zonder pin bouwde de addon wat pip op dat moment had, en
+# bleef hij daarna op die versie hangen (in mei 2026 was dat aiosendspin 4.4).
+ARG SENDSPIN_VERSION=9.1.0
+
 ENV LANG=C.UTF-8 \
     PYTHONUNBUFFERED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
@@ -20,7 +24,7 @@ RUN apk add --no-cache \
         portaudio-dev \
         libsndfile-dev \
         linux-headers \
-    && pip install --break-system-packages --no-cache-dir sendspin \
+    && pip install --break-system-packages --no-cache-dir "sendspin==${SENDSPIN_VERSION}" \
     && apk del .build-deps
 
 COPY run.sh /run.sh

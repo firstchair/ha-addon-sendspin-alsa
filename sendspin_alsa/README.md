@@ -16,4 +16,4 @@ See the [repo README](https://github.com/firstchair/ha-addon-sendspin-alsa#confi
 
 - **Player doesn't appear in MA**: confirm both add-ons can reach each other on the local network — `host_network: true` is set so the container shares the HAOS network namespace.
 - **No sound**: in HA, go to **Settings → System → Hardware → Audio**, pick the correct output, and restart this add-on.
-- **Out of sync**: tune `static_delay_ms` per device — small positive values delay this client, negatives delay other clients.
+- **Out of sync**: in Music Assistant 2.11+, use **Settings → Sendspin → Sync speaker timing** to measure and set the delay with your phone. Or set `static_delay_ms` by hand: a positive value makes this player play later.

@@ -4,10 +4,9 @@ set -e
 OPTIONS=/data/options.json
 
 NAME=$(jq -r '.name // "USB Speaker"' "$OPTIONS")
-CLIENT_ID=$(jq -r '.client_id // "sendspin-ha-alsa"' "$OPTIONS")
 AUDIO_DEVICE=$(jq -r '.audio_device // ""' "$OPTIONS")
-AUDIO_FORMAT=$(jq -r '.audio_format // "flac:48000:16:2"' "$OPTIONS")
-STATIC_DELAY=$(jq -r '.static_delay_ms // 0' "$OPTIONS")
+AUDIO_FORMAT=$(jq -r '.audio_format // "pcm:48000:16:2"' "$OPTIONS")
+STATIC_DELAY=$(jq -r '.static_delay_ms // ""' "$OPTIONS")
 SERVER_URL=$(jq -r '.server_url // ""' "$OPTIONS")
 LOG_LEVEL=$(jq -r '.log_level // "INFO"' "$OPTIONS")
 
@@ -22,43 +21,74 @@ export PULSE_LATENCY_MSEC=200
 echo "=================================================="
 echo "[sendspin-alsa] Audio environment diagnostics"
 echo "=================================================="
+echo "--- sendspin version ---"
+pip show sendspin 2>/dev/null | grep -i '^version' || echo "(unknown)"
 echo "--- env vars ---"
 env | grep -iE "(pulse|audio|alsa)" || echo "(no audio-related env vars)"
 echo "--- /run/audio ---"
 ls -la /run/audio/ 2>/dev/null || echo "(no /run/audio)"
-echo "--- /etc/asound.conf ---"
-cat /etc/asound.conf 2>/dev/null || echo "(no /etc/asound.conf)"
-echo "--- aplay -D default (open test) ---"
-aplay -D default /dev/null 2>&1 | head -5 || true
 echo "--- pactl list sinks short ---"
 pactl list sinks short 2>&1 | head -10 || true
-echo "--- sendspin --list-audio-devices ---"
-sendspin --list-audio-devices 2>&1 || true
+echo "--- sendspin audio-devices list ---"
+sendspin audio-devices list 2>&1 || true
 echo "=================================================="
 
-CONFIG_DIR="/root/.config/sendspin"
+# Sendspin 9 bewaart naast de instellingen ook een vaste cryptografische
+# identiteit (identity-daemon.json). Die bepaalt het client_id dat Music
+# Assistant ziet. Daarom staat alles in /data: dat blijft bewaard bij een
+# herstart of update. In de container zelf (~/.config) zou de speler na elke
+# herstart als nieuw apparaat in Music Assistant verschijnen.
+CONFIG_DIR="/data/sendspin"
+SETTINGS="$CONFIG_DIR/settings-daemon.json"
 mkdir -p "$CONFIG_DIR"
+[ -s "$SETTINGS" ] || echo '{}' > "$SETTINGS"
 
-# Write audio_device as null when empty so sendspin auto-selects default device
+# Leeg audio_device = null, dan kiest sendspin zelf het standaardapparaat.
 if [ -z "$AUDIO_DEVICE" ]; then
   AUDIO_DEVICE_JSON="null"
 else
-  AUDIO_DEVICE_JSON="\"$AUDIO_DEVICE\""
+  AUDIO_DEVICE_JSON=$(jq -n --arg d "$AUDIO_DEVICE" '$d')
 fi
 
-cat > "$CONFIG_DIR/settings-daemon.json" <<EOF
-{
-  "name": "${NAME}",
-  "client_id": "${CLIENT_ID}",
-  "audio_device": ${AUDIO_DEVICE_JSON},
-  "audio_format": "${AUDIO_FORMAT}",
-  "static_delay_ms": ${STATIC_DELAY},
-  "last_server_url": "${SERVER_URL}",
-  "log_level": "${LOG_LEVEL}",
-  "use_mpris": false,
-  "use_hardware_volume": false
-}
-EOF
+# De vertraging kan Music Assistant op afstand zetten (Sendspin Sync). Die
+# waarde slaat sendspin op in het instellingenbestand. De optie in de addon
+# overschrijft hem daarom alleen als je die optie zelf hebt veranderd sinds
+# de vorige start; anders zou elke herstart de gemeten waarde wissen.
+LAST_DELAY_FILE="$CONFIG_DIR/.static_delay_option"
+LAST_DELAY=$(cat "$LAST_DELAY_FILE" 2>/dev/null || echo "")
+if [ -n "$STATIC_DELAY" ] && [ "$STATIC_DELAY" != "$LAST_DELAY" ]; then
+  echo "[sendspin-alsa] static_delay_ms changed (${LAST_DELAY:-none} -> $STATIC_DELAY), applying"
+  DELAY_JSON="$STATIC_DELAY"
+  echo "$STATIC_DELAY" > "$LAST_DELAY_FILE"
+else
+  DELAY_JSON="null"
+fi
 
-echo "[sendspin-alsa] Starting daemon as: ${NAME} (id=${CLIENT_ID})"
-exec sendspin daemon
+TMP="$SETTINGS.tmp"
+jq \
+  --arg name "$NAME" \
+  --argjson audio_device "$AUDIO_DEVICE_JSON" \
+  --arg audio_format "$AUDIO_FORMAT" \
+  --arg server_url "$SERVER_URL" \
+  --arg log_level "$LOG_LEVEL" \
+  --argjson delay "$DELAY_JSON" \
+  '. + {
+      name: $name,
+      audio_device: $audio_device,
+      audio_format: $audio_format,
+      last_server_url: $server_url,
+      log_level: $log_level,
+      use_mpris: false,
+      use_hardware_volume: false
+    }
+    | if .static_delay_ms != null and .output_delay_ms == null
+      then .output_delay_ms = .static_delay_ms else . end
+    | del(.static_delay_ms)
+    | if $delay != null then .output_delay_ms = $delay else . end' \
+  "$SETTINGS" > "$TMP" && mv "$TMP" "$SETTINGS"
+
+echo "[sendspin-alsa] Settings:"
+cat "$SETTINGS"
+
+echo "[sendspin-alsa] Starting daemon as: ${NAME}"
+exec sendspin daemon --settings-dir "$CONFIG_DIR"
