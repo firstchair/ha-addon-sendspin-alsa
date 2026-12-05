@@ -32,6 +32,15 @@ Music Assistant ships a Sendspin server but no out-of-the-box client for ALSA / 
 | `server_url` | Optional explicit MA URL (e.g. `ws://192.168.1.100:8927/sendspin`). Leave empty for mDNS auto-discovery. |
 | `log_level` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` |
 
+## Updates
+
+The workflow `.github/workflows/update-sendspin.yaml` checks PyPI every day for a new `sendspin` release. It builds the add-on on the same base image as Home Assistant and runs a smoke test (start script, identity, delay setting).
+
+- **Minor or patch release** (same major version): committed to `main` with a new patch version of the add-on. Home Assistant then offers the update.
+- **Major release**: pushed to a branch `update/sendspin-<version>` and opened as a pull request, or as an issue with a link to open one when Actions may not create pull requests. Major releases of Sendspin have broken things before (9.0 changed the client identity), so review them first.
+
+Run it by hand under **Actions → Update Sendspin → Run workflow**, optionally with a version or as a dry run.
+
 ## Status
 
 **Alpha.** Sendspin itself is technical preview — both the protocol and this add-on may change.

@@ -1,0 +1,203 @@
+name: Update Sendspin
+
+# Houdt de sendspin-versie in de addon bij.
+# - Kleine versie (zelfde hoofdnummer, bv. 9.1 -> 9.2): bouwen, testen en
+#   direct op main zetten, met een hogere addon-versie. HA toont dan een update.
+# - Grote versie (bv. 9 -> 10): eerst nakijken. De workflow zet de wijziging
+#   op een eigen branch en opent een pull request; mag dat niet (instelling
+#   "Allow GitHub Actions to create pull requests" staat uit), dan een issue
+#   met een link om de pull request zelf te openen.
+
+on:
+  schedule:
+    # Elke dag om 05:23 UTC kijken of er een nieuwe sendspin op PyPI staat.
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Sendspin-versie (leeg = nieuwste op PyPI)"
+        required: false
+        default: ""
+      dry_run:
+        description: "Alleen bouwen en testen, niets committen"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: update-sendspin
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    env:
+      ADDON_DIR: sendspin_alsa
+      UPSTREAM_REPO: Sendspin/sendspin-python-cli
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Versies bepalen
+        id: plan
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          current=$(sed -n 's/^ARG SENDSPIN_VERSION=//p' "$ADDON_DIR/Dockerfile")
+          addon=$(sed -n 's/^version: "\(.*\)"$/\1/p' "$ADDON_DIR/config.yaml")
+          if [ -n "${INPUT_VERSION:-}" ]; then
+            target="$INPUT_VERSION"
+          else
+            # PyPI is wat pip installeert, dus dat is de bron.
+            target=$(python3 -c "import json,urllib.request; print(json.load(urllib.request.urlopen('https://pypi.org/pypi/sendspin/json'))['info']['version'])")
+          fi
+          echo "Huidig: sendspin $current (addon $addon). Doel: sendspin $target. Dry run: $DRY_RUN"
+
+          action=none
+          if [ "$DRY_RUN" = "true" ]; then
+            action=dry_run
+          elif [ "$target" != "$current" ]; then
+            newest=$(printf '%s\n%s\n' "$current" "$target" | sort -V | tail -n1)
+            if [ "$newest" != "$target" ]; then
+              echo "Doel $target is ouder dan $current, niets te doen."
+            elif [ "${target%%.*}" != "${current%%.*}" ]; then
+              action=major
+              if git ls-remote --exit-code --heads origin "update/sendspin-$target" >/dev/null; then
+                echo "Branch update/sendspin-$target bestaat al, wacht op nakijken."
+                action=none
+              fi
+            else
+              action=minor
+            fi
+          fi
+
+          # Nieuwe addon-versie: grote sendspin-versie -> minor omhoog, anders patch.
+          IFS=. read -r a b c <<< "$addon"
+          if [ "$action" = "major" ]; then new_addon="$a.$((b + 1)).0"; else new_addon="$a.$b.$((c + 1))"; fi
+
+          {
+            echo "current=$current"
+            echo "target=$target"
+            echo "addon=$addon"
+            echo "new_addon=$new_addon"
+            echo "action=$action"
+          } >> "$GITHUB_OUTPUT"
+          echo "Actie: $action (addon $addon -> $new_addon)"
+
+      - name: Bestanden bijwerken
+        if: steps.plan.outputs.action != 'none'
+        env:
+          CURRENT: ${{ steps.plan.outputs.current }}
+          TARGET: ${{ steps.plan.outputs.target }}
+          NEW_ADDON: ${{ steps.plan.outputs.new_addon }}
+        run: |
+          set -euo pipefail
+          sed -i "s/^ARG SENDSPIN_VERSION=.*/ARG SENDSPIN_VERSION=${TARGET}/" "$ADDON_DIR/Dockerfile"
+          sed -i "s/^version: \".*\"$/version: \"${NEW_ADDON}\"/" "$ADDON_DIR/config.yaml"
+          python3 - <<'PY'
+          import os, pathlib
+          p = pathlib.Path(os.environ["ADDON_DIR"]) / "CHANGELOG.md"
+          text = p.read_text() if p.exists() else "# Changelog\n"
+          head, _, rest = text.partition("\n")
+          entry = (
+              f"\n## {os.environ['NEW_ADDON']}\n\n"
+              f"- Sendspin {os.environ['CURRENT']} -> {os.environ['TARGET']} (automatic update). "
+              f"Release notes: https://github.com/{os.environ['UPSTREAM_REPO']}/releases/tag/{os.environ['TARGET']}\n"
+          )
+          p.write_text(head + "\n" + entry + rest)
+          PY
+          git diff
+
+      - name: Test-build (zelfde basisimage als HA, amd64)
+        if: steps.plan.outputs.action != 'none'
+        run: |
+          set -euo pipefail
+          base=$(sed -n 's/^  amd64: //p' "$ADDON_DIR/build.yaml")
+          docker build --build-arg BUILD_FROM="$base" -t sendspin-alsa-ci "$ADDON_DIR"
+
+      - name: Rooktest (startscript, identiteit, vertraging)
+        if: steps.plan.outputs.action != 'none'
+        env:
+          TARGET: ${{ steps.plan.outputs.target }}
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint sh sendspin-alsa-ci -c 'pip show sendspin' | grep -x "Version: $TARGET"
+          help=$(docker run --rm --entrypoint sh sendspin-alsa-ci -c 'sendspin daemon --help')
+          # run.sh leunt op deze twee opties.
+          echo "$help" | grep -q -- '--settings-dir'
+          echo "$help" | grep -q -- '--output-delay-ms'
+
+          data="$RUNNER_TEMP/data"
+          mkdir -p "$data"
+          echo '{"name":"CI","audio_device":"","audio_format":"pcm:48000:16:2","static_delay_ms":400,"server_url":"","log_level":"INFO"}' > "$data/options.json"
+          # Er is geen geluidskaart in CI: de daemon stopt na het aanmaken van
+          # zijn identiteit. Dat is genoeg om te zien dat het startpad werkt.
+          docker run --rm -v "$data:/data" --entrypoint sh sendspin-alsa-ci -c 'timeout 25 /run.sh' || true
+          sudo test -s "$data/sendspin/identity-daemon.json"
+          sudo jq -e '.output_delay_ms == 400 and .name == "CI"' "$data/sendspin/settings-daemon.json"
+          echo "Rooktest geslaagd"
+
+      - name: Kleine versie direct op main
+        if: steps.plan.outputs.action == 'minor'
+        env:
+          CURRENT: ${{ steps.plan.outputs.current }}
+          TARGET: ${{ steps.plan.outputs.target }}
+          NEW_ADDON: ${{ steps.plan.outputs.new_addon }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$ADDON_DIR/Dockerfile" "$ADDON_DIR/config.yaml" "$ADDON_DIR/CHANGELOG.md"
+          git commit -m "chore: sendspin bijgewerkt van $CURRENT naar $TARGET (addon $NEW_ADDON)"
+          git push
+
+      - name: Grote versie naar een branch, met pull request of issue
+        if: steps.plan.outputs.action == 'major'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CURRENT: ${{ steps.plan.outputs.current }}
+          TARGET: ${{ steps.plan.outputs.target }}
+          NEW_ADDON: ${{ steps.plan.outputs.new_addon }}
+        run: |
+          set -euo pipefail
+          branch="update/sendspin-$TARGET"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add "$ADDON_DIR/Dockerfile" "$ADDON_DIR/config.yaml" "$ADDON_DIR/CHANGELOG.md"
+          git commit -m "chore: sendspin $TARGET (grote versie, eerst nakijken)"
+          git push -u origin "$branch"
+
+          notes=$(gh api "repos/$UPSTREAM_REPO/releases/tags/$TARGET" --jq .body 2>/dev/null || echo "(geen release notes gevonden)")
+          body_file="$RUNNER_TEMP/body.md"
+          {
+            echo "Sendspin heeft een nieuwe grote versie: **$CURRENT -> $TARGET**. Addon-versie wordt $NEW_ADDON."
+            echo
+            echo "Test-build en rooktest zijn geslaagd. Kijk vóór het samenvoegen of er iets breekt (bij 9.0 veranderde bijvoorbeeld de identiteit van de speler)."
+            echo
+            echo "Release notes: https://github.com/$UPSTREAM_REPO/releases/tag/$TARGET"
+            echo
+            echo "<details><summary>Release notes</summary>"
+            echo
+            echo "$notes"
+            echo
+            echo "</details>"
+          } > "$body_file"
+
+          title="Sendspin $TARGET (grote versie, eerst nakijken)"
+          if gh pr create --base main --head "$branch" --title "$title" --body-file "$body_file"; then
+            echo "Pull request geopend"
+          else
+            echo "Pull request mag niet vanuit Actions, ik maak een issue."
+            {
+              echo
+              echo "Pull request openen: https://github.com/$GITHUB_REPOSITORY/compare/main...$branch?expand=1"
+            } >> "$body_file"
+            gh issue create --title "$title" --body-file "$body_file"
+          fi
