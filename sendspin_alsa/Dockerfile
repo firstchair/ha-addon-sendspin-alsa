@@ -3,7 +3,7 @@ FROM ${BUILD_FROM}
 
 # Vaste versie: zonder pin bouwde de addon wat pip op dat moment had, en
 # bleef hij daarna op die versie hangen (in mei 2026 was dat aiosendspin 4.4).
-ARG SENDSPIN_VERSION=9.1.0
+ARG SENDSPIN_VERSION=10.0.0
 
 ENV LANG=C.UTF-8 \
     PYTHONUNBUFFERED=1 \
